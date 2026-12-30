@@ -5,6 +5,7 @@ import '../models/attendance.dart';
 import '../models/advance.dart';
 import '../models/bonus.dart';
 import '../services/salary_calculator.dart';
+import '../services/settings_service.dart';
 
 class EmployeeReportDetailScreen extends StatefulWidget {
   final Employee employee;
@@ -24,7 +25,7 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
   late DateTime _selectedMonth;
   bool _isLoading = true;
 
-  Map<int, String> _statusByDay = {}; // day -> 'present'/'absent'/'holiday'
+  Map<int, String> _statusByDay = {};
   Map<int, bool> _hasAdvanceByDay = {};
   Map<int, bool> _hasBonusByDay = {};
   List<Advance> _advances = [];
@@ -101,7 +102,6 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
     final next = DateTime(_selectedMonth.year, _selectedMonth.month + delta, 1);
     final today = DateTime.now();
     final currentMonthStart = DateTime(today.year, today.month, 1);
-    // Never allow navigating past the current month.
     if (next.isAfter(currentMonthStart)) return;
     setState(() => _selectedMonth = next);
     _loadData();
@@ -157,19 +157,17 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
   String _formatDate(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-  static const _monthlyHolidayQuota = 4;
-
   // Quick-mark: double-tapping a calendar day opens this instead of
-  // requiring a trip back to Mark Attendance. Shows the same
-  // Present/Absent/Holiday choice, pre-filled with whatever is
-  // currently set for that day.
+  // requiring a trip back to Mark Attendance. The holiday quota check
+  // now reads the SAME configurable setting as Mark Attendance, instead
+  // of a hardcoded number.
   Future<void> _showQuickMarkDialog(int day) async {
     final date = DateTime(_selectedMonth.year, _selectedMonth.month, day);
     final dateStr = _formatDate(date);
     final currentStatus = _statusByDay[day];
 
-    // Check how many holidays are already used this month, excluding
-    // this specific day - same rule as the main Mark Attendance screen.
+    final monthlyHolidayQuota = await SettingsService.getHolidaysPerMonth();
+
     final totalDays = DateTime(_selectedMonth.year, _selectedMonth.month + 1, 0).day;
     final monthStart = _formatDate(DateTime(_selectedMonth.year, _selectedMonth.month, 1));
     final monthEnd = _formatDate(DateTime(_selectedMonth.year, _selectedMonth.month, totalDays));
@@ -180,7 +178,7 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
     );
     final holidaysUsedElsewhere =
         monthRecords.where((r) => r.isHoliday && r.date != dateStr).length;
-    final holidayQuotaReached = holidaysUsedElsewhere >= _monthlyHolidayQuota;
+    final holidayQuotaReached = holidaysUsedElsewhere >= monthlyHolidayQuota;
 
     if (!mounted) return;
 
@@ -211,7 +209,7 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
               const SizedBox(height: 8),
               _quickStatusButton(
                 label: holidayQuotaReached && currentStatus != 'holiday'
-                    ? 'Holiday (quota used: $holidaysUsedElsewhere/$_monthlyHolidayQuota)'
+                    ? 'Holiday (quota used: $holidaysUsedElsewhere/$monthlyHolidayQuota)'
                     : 'Holiday',
                 color: Colors.blue,
                 isSelected: currentStatus == 'holiday',
@@ -237,7 +235,7 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
       Attendance(employeeId: widget.employee.id!, date: dateStr, status: status),
     );
     if (dialogContext.mounted) Navigator.pop(dialogContext);
-    _loadData(); // refresh calendar and salary summary immediately
+    _loadData();
   }
 
   Widget _quickStatusButton({
@@ -277,7 +275,6 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Month navigation
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -353,7 +350,7 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
     final year = _selectedMonth.year;
     final month = _selectedMonth.month;
     final totalDays = DateTime(year, month + 1, 0).day;
-    final firstWeekday = DateTime(year, month, 1).weekday; // Monday=1..Sunday=7
+    final firstWeekday = DateTime(year, month, 1).weekday;
     final leadingBlanks = firstWeekday - 1;
 
     final cells = <Widget>[];
@@ -391,7 +388,6 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
     final isFuture = cellDate.isAfter(DateTime(today.year, today.month, today.day));
 
     if (isFuture) {
-      // Future days: clearly inactive, no status possible yet.
       return Container(
         decoration: BoxDecoration(
           color: Colors.grey.shade50,
@@ -427,8 +423,6 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
         textColor = Colors.white;
         break;
       default:
-        // Past/today with no record marked - neutral gray, distinct
-        // from both the status colors and the future-day style.
         bgColor = Colors.grey.shade300;
         textColor = Colors.black87;
     }
@@ -520,81 +514,55 @@ class _EmployeeReportDetailScreenState extends State<EmployeeReportDetailScreen>
 
   Widget _buildSummary(SalaryResult r) {
     final isMidMonthJoiner = r.preJoiningDays > 0;
-
-    if (r.isInProgress) {
-      // Simplified view for the current, still-running month.
-      return Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Text('Salary So Far', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.blue.shade50,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      'Month in progress',
-                      style: TextStyle(fontSize: 11, color: Colors.blue.shade700, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Final totals (including any unused holiday bonus) are calculated once the month ends.',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-              ),
-              const SizedBox(height: 10),
-              _row('Monthly Salary', '₹${r.employee.monthlySalary.toStringAsFixed(2)}'),
-              _row('Per-Day Rate', '₹${r.perDayRate.toStringAsFixed(2)} (basis: ${r.workingDaysBasis} days)'),
-              _row('Days Present So Far', '${r.presentDaysSoFar}'),
-              _row('Holidays Taken So Far', '${r.holidayDays}'),
-              _row('Days Absent So Far', '${r.absentDays}'),
-              if (r.advanceDeducted > 0)
-                _row('Advance Deducted', '- ₹${r.advanceDeducted.toStringAsFixed(2)}', color: Colors.orange),
-              if (r.manualBonusAdded > 0)
-                _row('Bonus Added', '+ ₹${r.manualBonusAdded.toStringAsFixed(2)}', color: Colors.green),
-              const Divider(height: 20),
-              _row('Payable So Far', '₹${r.payableSalary.toStringAsFixed(2)}',
-                  bold: true, color: Colors.green.shade700, fontSize: 18),
-            ],
-          ),
-        ),
-      );
-    }
-
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Salary Breakdown', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+            Row(
+              children: [
+                const Text('Salary Breakdown', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                const SizedBox(width: 8),
+                if (r.countHolidaysAsWorkingDays)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.purple.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      'Holidays count as working days',
+                      style: TextStyle(fontSize: 10, color: Colors.purple.shade700, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+              ],
+            ),
             const SizedBox(height: 10),
             _row('Monthly Salary', '₹${r.employee.monthlySalary.toStringAsFixed(2)}'),
             _row('Per-Day Rate', '₹${r.perDayRate.toStringAsFixed(2)} (basis: ${r.workingDaysBasis} days)'),
             if (isMidMonthJoiner)
               _row('Days Employed This Month', '${r.employedDays} / ${r.totalDaysInMonth}'),
-            _row('Holiday Quota', isMidMonthJoiner
-                ? '${r.holidayQuotaProrated} (prorated)'
-                : '${r.holidayQuota}/month'),
-            _row('Holidays Taken', '${r.holidayDays}'),
-            _row('Base Pay', '₹${r.basePay.toStringAsFixed(2)}'),
-            _row('Days Absent', '${r.absentDays}'),
-            _row('Attendance Deduction', '- ₹${r.deduction.toStringAsFixed(2)}', color: Colors.red),
+            if (!r.isInProgress) ...[
+              if (!r.countHolidaysAsWorkingDays)
+                _row('Holiday Quota', isMidMonthJoiner
+                    ? '${r.holidayQuotaProrated} (prorated)'
+                    : '${r.holidayQuota}/month'),
+              _row('Holidays Taken', '${r.holidayDays}'),
+              _row('Base Pay', '₹${r.basePay.toStringAsFixed(2)}'),
+              _row('Days Absent', '${r.absentDays}'),
+              _row('Attendance Deduction', '- ₹${r.deduction.toStringAsFixed(2)}', color: Colors.red),
+              if (r.extraDaysWorked > 0)
+                _row('Extra Days Worked', '${r.extraDaysWorked}'),
+              if (r.extraDayBonus > 0)
+                _row('Extra Day Bonus', '+ ₹${r.extraDayBonus.toStringAsFixed(2)}', color: Colors.green),
+            ] else ...[
+              _row('Days Present', '${r.presentDaysSoFar}'),
+              _row('Holidays Taken', '${r.holidayDays}'),
+              _row('Days Absent', '${r.absentDays}'),
+            ],
             if (r.advanceDeducted > 0)
               _row('Advance Deducted', '- ₹${r.advanceDeducted.toStringAsFixed(2)}', color: Colors.orange),
-            if (r.extraDaysWorked > 0)
-              _row('Extra Days Worked', '${r.extraDaysWorked}'),
-            if (r.extraDayBonus > 0)
-              _row('Extra Day Bonus', '+ ₹${r.extraDayBonus.toStringAsFixed(2)}', color: Colors.green),
             if (r.manualBonusAdded > 0)
               _row('Bonus Added', '+ ₹${r.manualBonusAdded.toStringAsFixed(2)}', color: Colors.green),
             const Divider(height: 20),

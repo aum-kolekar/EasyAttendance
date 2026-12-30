@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'screens/employee_list_screen.dart';
 import 'screens/mark_attendance_screen.dart';
 import 'screens/reports_screen.dart';
+import 'screens/settings_screen.dart';
 
 void main() {
   runApp(const AttendanceApp());
@@ -18,7 +20,6 @@ class AttendanceApp extends StatelessWidget {
       theme: ThemeData(
         primarySwatch: Colors.blue,
         useMaterial3: true,
-        // Larger default text for easy readability
         textTheme: const TextTheme(
           bodyLarge: TextStyle(fontSize: 18),
           bodyMedium: TextStyle(fontSize: 16),
@@ -29,18 +30,50 @@ class AttendanceApp extends StatelessWidget {
   }
 }
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  String _versionLabel = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadVersion();
+  }
+
+  Future<void> _loadVersion() async {
+    final info = await PackageInfo.fromPlatform();
+    setState(() {
+      _versionLabel = 'Version ${info.version}';
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text(
-          'Attendance Tracker',
+          'EasyAttendance',
           style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
         ),
         centerTitle: true,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Salary Settings',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              );
+            },
+          ),
+        ],
       ),
       body: Padding(
         padding: const EdgeInsets.all(24.0),
@@ -85,10 +118,22 @@ class HomeScreen extends StatelessWidget {
           ],
         ),
       ),
+      // Note: don't wrap this in Center() - inside bottomNavigationBar a
+      // Center expands to the full screen height, which squeezes the
+      // body (the three buttons) down to zero height.
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 12, top: 4),
+          child: Text(
+            _versionLabel,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+          ),
+        ),
+      ),
     );
   }
 
-  // A big, clearly labeled button - easy for anyone to tap
   Widget _buildHomeButton(
     BuildContext context, {
     required IconData icon,

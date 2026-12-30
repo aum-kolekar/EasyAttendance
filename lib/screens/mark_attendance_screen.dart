@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../db/database_helper.dart';
 import '../models/employee.dart';
 import '../models/attendance.dart';
+import '../services/settings_service.dart';
 
 class MarkAttendanceScreen extends StatefulWidget {
   const MarkAttendanceScreen({super.key});
@@ -11,14 +12,11 @@ class MarkAttendanceScreen extends StatefulWidget {
 }
 
 class _MarkAttendanceScreenState extends State<MarkAttendanceScreen> {
-  static const int monthlyHolidayQuota = 4;
-
   DateTime _selectedDate = DateTime.now();
   List<Employee> _employees = [];
   Map<int, String> _attendanceStatus = {};
-  // Tracks, per employee, how many holidays they've already used THIS
-  // MONTH on days other than the currently selected one.
   Map<int, int> _holidaysUsedElsewhereThisMonth = {};
+  int _monthlyHolidayQuota = 4; // overwritten from settings on load
   bool _isLoading = true;
 
   @override
@@ -34,6 +32,8 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen> {
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
 
+    _monthlyHolidayQuota = await SettingsService.getHolidaysPerMonth();
+
     final employees = await DatabaseHelper.instance.getAllEmployees();
     final dateStr = _formatDate(_selectedDate);
     final existingRecords = await DatabaseHelper.instance.getAttendanceForDate(dateStr);
@@ -43,9 +43,6 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen> {
       statusMap[record.employeeId] = record.status;
     }
 
-    // For each employee, count how many holidays they've used THIS MONTH,
-    // excluding the currently selected date (so re-tapping the same day
-    // doesn't count itself twice).
     final totalDaysInMonth = DateTime(_selectedDate.year, _selectedDate.month + 1, 0).day;
     final monthStartStr = _formatDate(DateTime(_selectedDate.year, _selectedDate.month, 1));
     final monthEndStr =
@@ -93,9 +90,6 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen> {
     setState(() {
       _attendanceStatus[employeeId] = status;
     });
-    // Holiday counts may need to re-sync if this changes totals, but since
-    // we only track "used elsewhere" (not today), a quick reload keeps
-    // everything consistent without extra bookkeeping.
     _loadData();
   }
 
@@ -153,7 +147,7 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen> {
                           final status = _attendanceStatus[employee.id];
                           final usedElsewhere =
                               _holidaysUsedElsewhereThisMonth[employee.id] ?? 0;
-                          final quotaReached = usedElsewhere >= monthlyHolidayQuota;
+                          final quotaReached = usedElsewhere >= _monthlyHolidayQuota;
 
                           return Card(
                             margin: const EdgeInsets.symmetric(vertical: 6),
@@ -208,8 +202,8 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen> {
                                   const SizedBox(height: 4),
                                   Text(
                                     quotaReached
-                                        ? 'Holiday quota used ($usedElsewhere/$monthlyHolidayQuota this month)'
-                                        : 'Holidays used this month: $usedElsewhere/$monthlyHolidayQuota',
+                                        ? 'Holiday quota used ($usedElsewhere/$_monthlyHolidayQuota this month)'
+                                        : 'Holidays used this month: $usedElsewhere/$_monthlyHolidayQuota',
                                     style: TextStyle(
                                       fontSize: 12,
                                       color: quotaReached ? Colors.red.shade400 : Colors.grey,

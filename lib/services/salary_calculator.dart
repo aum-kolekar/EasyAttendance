@@ -1,10 +1,12 @@
 import '../models/employee.dart';
 import '../db/database_helper.dart';
+import 'settings_service.dart';
 
 class SalaryResult {
   final Employee employee;
-  final int totalDaysInMonth;
-  final int holidayQuota;
+  final int totalDaysInMonth; // real calendar days
+  final int divisorDays; // days actually used for the rate divisor (real or custom)
+  final int holidayQuota; // configured monthly quota, for a fully employed month
   final int holidayQuotaProrated;
   final int holidayDays;
   final int workingDaysBasis;
@@ -19,15 +21,14 @@ class SalaryResult {
   final double manualBonusAdded;
   final double extraDayBonus;
   final double payableSalary;
-  // True if this month hasn't finished yet - payableSalary reflects
-  // only days elapsed so far, and extra-day bonus is withheld until
-  // the month actually completes.
   final bool isInProgress;
   final int presentDaysSoFar;
+  final bool countHolidaysAsWorkingDays; // which mode this result was computed under
 
   SalaryResult({
     required this.employee,
     required this.totalDaysInMonth,
+    required this.divisorDays,
     required this.holidayQuota,
     required this.holidayQuotaProrated,
     required this.holidayDays,
@@ -45,12 +46,11 @@ class SalaryResult {
     required this.payableSalary,
     required this.isInProgress,
     this.presentDaysSoFar = 0,
+    required this.countHolidaysAsWorkingDays,
   });
 }
 
 class SalaryCalculator {
-  static const int monthlyHolidayQuota = 4;
-
   static int _calculatePreJoiningDays({
     required String? joiningDate,
     required int year,
@@ -71,7 +71,7 @@ class SalaryCalculator {
     required int year,
     required int month,
   }) async {
-    final totalDays = DateTime(year, month + 1, 0).day;
+    final totalDays = DateTime(year, month + 1, 0).day; // real calendar days
     final today = DateTime.now();
     final isCurrentMonth = year == today.year && month == today.month;
     final isFutureMonth =
@@ -81,15 +81,23 @@ class SalaryCalculator {
     final endDate =
         '$year-${month.toString().padLeft(2, '0')}-${totalDays.toString().padLeft(2, '0')}';
 
+    // Read the current settings.
+    final countHolidaysAsWorkingDays = await SettingsService.getCountHolidaysAsWorkingDays();
+    final holidaysPerMonth = await SettingsService.getHolidaysPerMonth();
+    final divisorDays = await SettingsService.resolveDivisorDays(totalDays);
+
     final records = await DatabaseHelper.instance.getAttendanceForEmployeeInRange(
       employee.id!,
       startDate,
       endDate,
     );
 
-    final workingDaysBasis = totalDays - monthlyHolidayQuota;
-    final perDayRate =
-        workingDaysBasis > 0 ? employee.monthlySalary / workingDaysBasis : 0.0;
+    // The rate divisor: full days-in-month (real or custom) if holidays
+    // are counted as working days, otherwise that minus the configured
+    // holiday quota.
+    final workingDaysBasis =
+        countHolidaysAsWorkingDays ? divisorDays : (divisorDays - holidaysPerMonth);
+    final perDayRate = workingDaysBasis > 0 ? employee.monthlySalary / workingDaysBasis : 0.0;
 
     final preJoiningDays = _calculatePreJoiningDays(
       joiningDate: employee.joiningDate,
@@ -113,11 +121,11 @@ class SalaryCalculator {
     final bonusTotal = bonuses.fold<double>(0.0, (sum, b) => sum + b.amount);
 
     if (isFutureMonth) {
-      // Nothing has happened yet - everything is zero.
       return SalaryResult(
         employee: employee,
         totalDaysInMonth: totalDays,
-        holidayQuota: monthlyHolidayQuota,
+        divisorDays: divisorDays,
+        holidayQuota: holidaysPerMonth,
         holidayQuotaProrated: 0,
         holidayDays: 0,
         workingDaysBasis: workingDaysBasis,
@@ -133,20 +141,23 @@ class SalaryCalculator {
         extraDayBonus: 0,
         payableSalary: 0,
         isInProgress: true,
+        countHolidaysAsWorkingDays: countHolidaysAsWorkingDays,
       );
     }
 
     if (isCurrentMonth) {
       // ACCRUAL MODEL: only count days that have actually happened and
-      // were actually marked - no assumptions about the rest of the
-      // month, and no extra-day bonus until the month finishes.
+      // were actually marked. A Holiday day is a paid day off in both
+      // settings modes, so it's counted the same way here either way -
+      // the toggle only changes how the COMPLETED month's quota/bonus
+      // math works, not this running total.
       int presentDaysSoFar = 0;
       int holidayDaysSoFar = 0;
       int absentDaysSoFar = 0;
 
       for (final record in records) {
         final day = DateTime.parse(record.date).day;
-        if (day > today.day) continue; // safety - shouldn't happen
+        if (day > today.day) continue;
         if (record.isPresent) presentDaysSoFar++;
         if (record.isHoliday) holidayDaysSoFar++;
         if (record.isAbsent) absentDaysSoFar++;
@@ -158,8 +169,9 @@ class SalaryCalculator {
       return SalaryResult(
         employee: employee,
         totalDaysInMonth: totalDays,
-        holidayQuota: monthlyHolidayQuota,
-        holidayQuotaProrated: 0, // not finalized until month end
+        divisorDays: divisorDays,
+        holidayQuota: holidaysPerMonth,
+        holidayQuotaProrated: 0,
         holidayDays: holidayDaysSoFar,
         workingDaysBasis: workingDaysBasis,
         employedDays: today.day - preJoiningDays.clamp(0, today.day),
@@ -175,10 +187,11 @@ class SalaryCalculator {
         payableSalary: payable < 0 ? 0 : payable,
         isInProgress: true,
         presentDaysSoFar: presentDaysSoFar,
+        countHolidaysAsWorkingDays: countHolidaysAsWorkingDays,
       );
     }
 
-    // COMPLETED PAST MONTH: full existing model.
+    // COMPLETED PAST MONTH.
     int absentDays = 0;
     int holidayDays = 0;
     for (final record in records) {
@@ -187,11 +200,21 @@ class SalaryCalculator {
     }
 
     final employedDays = totalDays - preJoiningDays;
-    final holidayQuotaProrated = (monthlyHolidayQuota * employedDays) ~/ totalDays;
+
+    // When holidays count as working days, there's no quota concept at
+    // all - no exclusion, no unused-holiday bonus. Holiday days are
+    // simply paid like Present days (already reflected in basePay
+    // since the divisor already spans the full month).
+    final holidayQuotaProrated = countHolidaysAsWorkingDays
+        ? 0
+        : (holidaysPerMonth * employedDays) ~/ totalDays;
+
     final basePay = perDayRate * (employedDays - holidayQuotaProrated);
     final deduction = perDayRate * absentDays;
-    final extraDaysWorked =
-        (holidayQuotaProrated - holidayDays).clamp(0, holidayQuotaProrated);
+
+    final extraDaysWorked = countHolidaysAsWorkingDays
+        ? 0
+        : (holidayQuotaProrated - holidayDays).clamp(0, holidayQuotaProrated);
     final extraDayBonus = perDayRate * extraDaysWorked;
 
     final payable = basePay - deduction - advanceTotal + bonusTotal + extraDayBonus;
@@ -199,7 +222,8 @@ class SalaryCalculator {
     return SalaryResult(
       employee: employee,
       totalDaysInMonth: totalDays,
-      holidayQuota: monthlyHolidayQuota,
+      divisorDays: divisorDays,
+      holidayQuota: holidaysPerMonth,
       holidayQuotaProrated: holidayQuotaProrated,
       holidayDays: holidayDays,
       workingDaysBasis: workingDaysBasis,
@@ -215,6 +239,7 @@ class SalaryCalculator {
       extraDayBonus: extraDayBonus,
       payableSalary: payable < 0 ? 0 : payable,
       isInProgress: false,
+      countHolidaysAsWorkingDays: countHolidaysAsWorkingDays,
     );
   }
 

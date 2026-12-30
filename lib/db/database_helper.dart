@@ -23,7 +23,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 7,
+      version: 8,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -53,6 +53,7 @@ class DatabaseHelper {
 
     await _createAdvancesTable(db);
     await _createBonusesTable(db);
+    await _createSettingsTable(db);
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -78,8 +79,6 @@ class DatabaseHelper {
       await _createAdvancesTable(db);
     }
     if (oldVersion < 4) {
-      // Fix: the old 'isPresent' column was NOT NULL but new code never
-      // set it - rebuild the table cleanly with only current columns.
       await db.execute('''
         CREATE TABLE attendance_new(
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -105,9 +104,10 @@ class DatabaseHelper {
       await db.execute("ALTER TABLE employees ADD COLUMN joiningDate TEXT");
     }
     if (oldVersion < 7) {
-      // Soft-delete support: null = active employee, a timestamp means
-      // archived. Existing employees are unaffected (stay active).
       await db.execute("ALTER TABLE employees ADD COLUMN archivedAt TEXT");
+    }
+    if (oldVersion < 8) {
+      await _createSettingsTable(db);
     }
   }
 
@@ -137,6 +137,35 @@ class DatabaseHelper {
     ''');
   }
 
+  // Generic key-value store for app settings - simple, no new package
+  // needed since sqflite is already a dependency.
+  Future<void> _createSettingsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS settings(
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    ''');
+  }
+
+  // --- Settings (generic key-value) ---
+
+  Future<String?> getSetting(String key) async {
+    final db = await database;
+    final maps = await db.query('settings', where: 'key = ?', whereArgs: [key]);
+    if (maps.isEmpty) return null;
+    return maps.first['value'] as String?;
+  }
+
+  Future<void> setSetting(String key, String value) async {
+    final db = await database;
+    await db.insert(
+      'settings',
+      {'key': key, 'value': value},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
   // --- Employee CRUD ---
 
   Future<int> insertEmployee(Employee employee) async {
@@ -144,8 +173,6 @@ class DatabaseHelper {
     return await db.insert('employees', employee.toMap()..remove('id'));
   }
 
-  // Only ACTIVE (non-archived) employees - this is what the main
-  // Employee list and current-month Reports use.
   Future<List<Employee>> getAllEmployees() async {
     final db = await database;
     final maps = await db.query(
@@ -183,7 +210,6 @@ class DatabaseHelper {
     );
   }
 
-  // Soft delete - hides from active list, keeps all historical data.
   Future<void> archiveEmployee(int id) async {
     final db = await database;
     await db.update(
@@ -194,7 +220,6 @@ class DatabaseHelper {
     );
   }
 
-  // Un-hide - brings an archived employee back to the active list.
   Future<void> restoreEmployee(int id) async {
     final db = await database;
     await db.update(
@@ -205,9 +230,6 @@ class DatabaseHelper {
     );
   }
 
-  // Permanent delete - used only from the Archives "bin" flow, after
-  // the multi-step confirmation. Cascades to attendance/advances/bonuses
-  // automatically via the foreign key ON DELETE CASCADE constraints.
   Future<int> deleteEmployee(int id) async {
     final db = await database;
     return await db.delete('employees', where: 'id = ?', whereArgs: [id]);
